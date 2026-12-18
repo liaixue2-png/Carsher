@@ -1,0 +1,15 @@
+# 数据库与备份（本地数据不上传）
+ledger.db
+ledger.db.bak
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 本地工具目录
+.claude/
+.agents/
+.env
+
+# 与记账应用无关的历史文件
+index.html
