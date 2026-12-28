@@ -1,0 +1,276 @@
+<!-- index.html -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>AG-UI 极简看板协同系统</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f7fb; margin: 0; padding: 20px; }
+        .container { max-width: 1000px; margin: 0 auto; }
+        .header { display: flex; gap: 10px; margin-bottom: 20px; }
+        input { flex: 1; padding: 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 16px; outline: none; }
+        button { background: #3b82f6; color: white; border: none; padding: 12px 24px; border-radius: 8px; font-size: 16px; cursor: pointer; }
+        button:hover { background: #2563eb; }
+        .board { display: flex; gap: 20px; }
+        .column { flex: 1; background: #ebedf2; border-radius: 12px; padding: 15px; min-height: 400px; }
+        .column-title { font-weight: bold; margin-bottom: 15px; color: #4a5568; border-bottom: 2px solid #cbd5e0; padding-bottom: 8px; }
+        .card { background: white; padding: 15px; border-radius: 8px; margin-bottom: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); animation: popIn 0.3s ease-out; }
+        .chat-output { background: #1e293b; color: #f8fafc; padding: 15px; border-radius: 10px; min-height: 60px; margin-top: 20px; white-space: pre-wrap; font-family: monospace; }
+        @keyframes popIn { from { transform: scale(0.8); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>AG-UI 1.1.0 标准人机协作看板</h2>
+
+        <div class="header">
+            <input type="text" id="user-input" placeholder="输入指令，例如：在进行中添加一个复习代码卡片">
+            <button id="send-btn" onclick="sendPrompt()">发送指令</button>
+        </div>
+
+        <div class="board">
+            <div class="column" id="todo">
+                <div class="column-title">待处理 (To Do)</div>
+            </div>
+            <div class="column" id="working">
+                <div class="column-title">进行中 (In Progress)</div>
+            </div>
+            <div class="column" id="done">
+                <div class="column-title">已完成 (Done)</div>
+            </div>
+        </div>
+
+        <div class="chat-output" id="output-log">系统就绪，等待发送指令...</div>
+    </div>
+
+    <script>
+        const outputLog = document.getElementById("output-log");
+
+        // 访问密码：部署上线后后端会校验每个请求的 X-App-Password 请求头
+        // 密码只在页面首次发送指令时弹窗询问一次，之后保存在变量里复用
+        let appPassword = "";
+
+        function requirePassword() {
+            if (!appPassword) {
+                appPassword = prompt("请输入访问密码") || "";
+            }
+            return appPassword;
+        }
+        
+        // 向看板（Board）中添加一张卡片
+        // title：卡片标题
+        // column：卡片要添加到的分栏，例如 todo、working、done
+        function add_board_card(title, column) {
+
+            // 建立“分栏名称 → HTML 元素 ID”的映射关系
+            // 方便根据传入的 column 找到对应的页面分栏
+            const columnMap = {"todo": "todo","working": "working","done": "done"};
+
+            // 将传入的分栏名称转换成小写后进行匹配
+            // 如果没有匹配到对应分栏，则默认放入 todo 分栏
+            const columnId = columnMap[column.toLowerCase()] || "todo";
+
+            // 根据分栏 ID 查找页面中对应的 DOM 元素
+            const targetColumn = document.getElementById(columnId);
+
+            // 如果成功找到目标分栏
+            if (targetColumn) {
+
+                // 创建一个新的 <div> 元素，作为看板卡片
+                const card = document.createElement("div");
+
+                // 设置卡片的 CSS 类名
+                // 页面中的 .card 样式会应用到这个元素
+                card.className = "card";
+
+                // 设置卡片显示的文字内容
+                card.innerText = title;
+
+                // 将创建好的卡片添加到目标分栏的末尾
+                targetColumn.appendChild(card);
+
+                // 💡 持久化：把当前看板状态存入 localStorage，刷新后不丢
+                saveBoard();
+
+                // 返回操作成功的信息
+                // 这个返回值可以交给调用方或 AI Agent
+                return `卡片【${title}】已成功插入到 ${columnId} 分栏中！`;
+            }
+
+            // 如果没有找到对应的分栏，则返回失败信息
+            return "插入失败，未找到对应分栏";
+        }
+
+        // 💡 持久化（1）：把三个分栏当前所有卡片的标题写入 localStorage
+        // 存储结构：{ "todo": ["卡片1", ...], "working": [...], "done": [...] }
+        function saveBoard() {
+            const data = {};
+            for (const colId of ["todo", "working", "done"]) {
+                const col = document.getElementById(colId);
+                // querySelectorAll 只选卡片，跳过栏标题等非卡片元素
+                data[colId] = Array.from(col.querySelectorAll(".card")).map(c => c.innerText);
+            }
+            localStorage.setItem("kanban_board", JSON.stringify(data));
+        }
+
+        // 💡 持久化（2）：页面加载时从 localStorage 恢复看板
+        function restoreBoard() {
+            const raw = localStorage.getItem("kanban_board");
+            if (!raw) return; // 第一次使用还没有存档，直接跳过
+            try {
+                const data = JSON.parse(raw);
+                for (const colId of ["todo", "working", "done"]) {
+                    // 复用 add_board_card 逐张重建卡片（内部会再次 saveBoard，无害）
+                    (data[colId] || []).forEach(title => add_board_card(title, colId));
+                }
+            } catch (e) {
+                console.warn("恢复看板失败:", e);
+            }
+        }
+
+        async function sendPrompt() {
+            const inputField = document.getElementById("user-input");
+            const prompt = inputField.value.trim();
+            if (!prompt) return;
+
+            outputLog.innerText = "[Client] 建立 AG-UI 协议 SSE 连接中...\n";
+            inputField.value = "";
+
+            try {
+                // 发起符合 AG-UI 规范的 POST 意图提递
+                // 向后端的 /run-agent 接口发送 HTTP 请求
+                // await 表示等待服务器返回响应
+                const response = await fetch("/run-agent", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",// 请求体中的数据采用 JSON 格式
+                        "X-App-Password": requirePassword() // 访问密码，由后端校验
+                    },
+                    // 将 JavaScript 对象转换成 JSON 字符串
+                    // 把用户输入的 prompt 作为请求参数发送给后端
+                    body: JSON.stringify({ prompt: prompt })
+                });
+
+                // 401 表示密码错误：清空已保存的密码，提示用户重新发送指令再输入
+                if (response.status === 401) {
+                    appPassword = "";
+                    outputLog.innerText += "密码错误，请重新发送指令并输入正确密码。\n";
+                    return;
+                }
+
+                if (!response.ok) throw new Error("连接建立失败");
+
+                // 💡 步骤 C.2：使用原生的 ReadableStream 阅读器，逐字、逐行截获 SSE 网络字节流
+                const reader = response.body.getReader();
+
+                // 创建一个 TextDecoder（文本解码器）
+                // 用于将接收到的二进制数据（通常是 Uint8Array）
+                // 按照 UTF-8 编码转换成 JavaScript 字符串
+                const decoder = new TextDecoder();
+                let buffer = "";
+
+                while (true) {
+                    // 从数据流中异步读取下一块数据
+                    // done：表示数据流是否已经读取完毕
+                    // value：本次读取到的数据，通常是二进制数据
+                    const { done, value } = await reader.read();
+                    if (done) break;
+
+                    // 将本次读取到的二进制数据 value 解码成字符串，
+                    // 并追加到 buffer 中。
+                    // stream: true 表示当前数据只是整个数据流的一部分，
+                    // TextDecoder 会保留可能尚未完整解码的多字节字符，
+                    // 等待下一次数据到来后继续解码。
+                    buffer += decoder.decode(value, { stream: true });
+
+                    // 按换行符 "\n" 将缓冲区中的数据拆分成多行
+                    // 注意：最后一项可能是不完整的半行数据
+                    const lines = buffer.split("\n");
+
+                    // 取出最后一项，并重新保存到 buffer 中
+                    // 因为最后一项可能还没有接收完整，等待下一次读取的数据继续拼接
+                    buffer = lines.pop(); // 保持未读完的半行留在缓冲区
+
+                    // 遍历当前已经完整接收的每一行
+                    for (const line of lines) {
+
+                        // 去掉当前行首尾的空格、换行符等空白字符
+                        const trimmed = line.trim();
+
+                        // SSE 数据通常格式为：data: {...}
+                        // 如果当前行不是以 "data:" 开头，则跳过，不进行处理
+                        if (!trimmed.startsWith("data:")) continue;
+
+                        // 提取 "data:" 后面的 JSON 字符串
+                        // slice(5) 表示从下标 5 开始截取
+                        // 因为 "data:" 一共占 5 个字符
+                        const jsonStr = trimmed.slice(5).trim();
+
+                        try {
+                            // 将 JSON 字符串解析成 JavaScript 对象
+                            // 解析后的 event 就是一个 AG-UI 事件对象
+                            const event = JSON.parse(jsonStr);
+
+                            // 将 AG-UI 事件交给事件处理函数
+                            // 根据不同的事件类型更新前端状态或界面
+                            await handleAGUIEvent(event);
+
+                        } catch (e) {
+                            // 如果 JSON 格式不正确，解析失败
+                            // 输出警告，但不会让整个流式处理程序直接崩溃
+                            console.warn("解析事件失败:", jsonStr, e);
+                        }
+                    }
+                }
+            } catch (err) {
+                outputLog.innerText += `\n[Client] 网络错误: ${err.message}`;
+            }
+        }
+
+        // 💡 步骤 C.3：前端标准 A2A / AG-UI 事件解析器
+        async function handleAGUIEvent(event) {
+            switch(event.type) {
+                case "RUN_STARTED":
+                    outputLog.innerText += `[RUN_STARTED] 智能体运行时已拉起 (RunId: ${event.runId})\n`;
+                    break;
+
+                case "TEXT_MESSAGE_CONTENT":
+                    // 接收到增量文本 Token，直接追加到终端输出上
+                    outputLog.innerText += event.delta;
+                    break;
+
+                case "TOOL_CALL_START":
+                    outputLog.innerText += `\n[TOOL_CALL_START] 收到后端指令，触发前端工具: ${event.name}\n`;
+
+                    if (event.name === "add_board_card") {
+                        const args = JSON.parse(event.arguments);
+                        // 调用前端原生 DOM 渲染卡片，并获取执行结果
+                        const resultText = add_board_card(args.title, args.column);
+
+                        // 💡 核心设计：前端通过独立的 POST 请求，将工具执行成果异步回传给挂起的后端
+                        await fetch("/tool-result", {
+                            method: "POST",
+                            headers: {
+                                "Content-Type": "application/json",
+                                "X-App-Password": appPassword // 回传结果同样要带密码
+                            },
+                            body: JSON.stringify({
+                                call_id: event.callId,
+                                result: resultText
+                            })
+                        });
+                        outputLog.innerText += `[Client] 前端工具执行成果已成功反馈给后端。\n`;
+                    }
+                    break;
+
+                case "RUN_FINISHED":
+                    outputLog.innerText += `\n[RUN_FINISHED] 智能体运行结束，会话关闭。\n`;
+                    break;
+            }
+        }
+
+        // 脚本最后：页面加载完成时恢复上次的看板状态
+        restoreBoard();
+    </script>
+</body>
+</html>
